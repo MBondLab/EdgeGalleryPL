@@ -1,0 +1,53 @@
+name: Prepare Darija offline TTS voice
+'on':
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/prepare-darija-tts.yml'
+permissions:
+  contents: read
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download original Darija M1 v2 and convert for SherpaTTS
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check onnx==1.17.0
+          mkdir -p output
+          base=https://huggingface.co/maromoya/piper-darija/resolve/9fa37c6
+          name=ary_MA-darija_m1-medium-v2.onnx
+          curl --fail --location --max-time 180 "$base/$name" -o output/model.onnx
+          curl --fail --location --max-time 30 "$base/$name.json" -o output/model.onnx.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          import onnx
+          p = Path('output')
+          cfg = json.loads((p/'model.onnx.json').read_text(encoding='utf-8'))
+          assert cfg['language']['code'] == 'ary_MA'
+          assert cfg['espeak']['voice'] == 'ar'
+          with (p/'tokens.txt').open('w', encoding='utf-8', newline='\n') as f:
+              for token, ids in cfg['phoneme_id_map'].items():
+                  f.write(f'{token} {ids[0]}\n')
+          model = onnx.load(p/'model.onnx')
+          meta = {x.key: x.value for x in model.metadata_props}
+          meta.update(model_type='vits', comment='piper', language=cfg['language']['name_english'], voice=cfg['espeak']['voice'], has_espeak='1', n_speakers=str(cfg['num_speakers']), sample_rate=str(cfg['audio']['sample_rate']))
+          onnx.helper.set_model_props(model, meta)
+          onnx.checker.check_model(model)
+          onnx.save(model, p/'model.onnx')
+          (p/'lang').write_text('ara\nDarija M1 v2\n', encoding='utf-8')
+          (p/'README.txt').write_text('Darija M1 v2, Moroccan Arabic. Source: https://huggingface.co/maromoya/piper-darija (revision 9fa37c6). CC BY 4.0; attribution: DODa / AtlasIA, Jip7e, maromoya. https://creativecommons.org/licenses/by/4.0/\nConverted ONNX metadata and vocabulary for SherpaTTS. Import model.onnx and tokens.txt in Manage Languages > Install from SD Card. Language code: ara (Android compatibility alias; not a standard Darija tag), voice name: Darija M1 v2. Original config is included. This conversion is not a synthesis or Android compatibility test. Text should be in Arabic script. See the upstream model card for normalization.\n', encoding='utf-8')
+          PY
+          (cd output && sha256sum model.onnx tokens.txt model.onnx.json > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Darija-M1-v2-SherpaTTS
+          path: output/
+          if-no-files-found: error
+          retention-days: 7
