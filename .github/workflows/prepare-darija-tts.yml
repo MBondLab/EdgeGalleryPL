@@ -1,4 +1,4 @@
-name: Prepare Darija offline TTS voice
+name: Validate Darija offline TTS voice
 'on':
   workflow_dispatch:
   push:
@@ -9,7 +9,7 @@ permissions:
 jobs:
   convert:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/setup-python@v5
         with:
@@ -42,12 +42,39 @@ jobs:
           onnx.checker.check_model(model)
           onnx.save(model, p/'model.onnx')
           (p/'lang').write_text('ara\nDarija M1 v2\n', encoding='utf-8')
-          (p/'README.txt').write_text('Darija M1 v2, Moroccan Arabic. Source: https://huggingface.co/maromoya/piper-darija (revision 9fa37c6). CC BY 4.0; attribution: DODa / AtlasIA, Jip7e, maromoya. https://creativecommons.org/licenses/by/4.0/\nConverted ONNX metadata and vocabulary for SherpaTTS. Import model.onnx and tokens.txt in Manage Languages > Install from SD Card. Language code: ara (Android compatibility alias; not a standard Darija tag), voice name: Darija M1 v2. Original config is included. This conversion is not a synthesis or Android compatibility test. Text should be in Arabic script. See the upstream model card for normalization.\n', encoding='utf-8')
+          (p/'README.txt').write_text('Darija M1 v2, Moroccan Arabic. Source: https://huggingface.co/maromoya/piper-darija (revision 9fa37c6). CC BY 4.0; attribution: DODa / AtlasIA, Jip7e, maromoya. https://creativecommons.org/licenses/by/4.0/\nConverted ONNX metadata and vocabulary for SherpaTTS. Import model.onnx and tokens.txt in Manage Languages > Install from SD Card. Language code: ara (Android compatibility alias; not a standard Darija tag), voice name: Darija M1 v2. Original config is included. See test/RESULT.txt for Linux synthesis test. Android compatibility remains untested. Text should be in Arabic script. See the upstream model card for normalization.\n', encoding='utf-8')
           PY
           (cd output && sha256sum model.onnx tokens.txt model.onnx.json > SHA256SUMS.txt)
+      - name: Real synthesis smoke test (Linux CPU, Sherpa 1.x)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check 'sherpa-onnx==1.12.40' 'sherpa-onnx-bin==1.12.40'
+          curl --fail --location --max-time 120 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/espeak-ng-data.tar.bz2 -o espeak.tar.bz2
+          tar -xf espeak.tar.bz2
+          command -v sherpa-onnx-offline-tts
+          mkdir -p output/test
+          timeout 90 sherpa-onnx-offline-tts --vits-model=output/model.onnx --vits-tokens=output/tokens.txt --vits-data-dir=espeak-ng-data --output-filename=output/test/greeting.wav 'السلام عليكم، لاباس عليك؟'
+          timeout 90 sherpa-onnx-offline-tts --vits-model=output/model.onnx --vits-tokens=output/tokens.txt --vits-data-dir=espeak-ng-data --output-filename=output/test/price.wav 'بشحال هاد الشي؟ بغيت نمشي لوسط المدينة.'
+          python - <<'PYTEST'
+          import wave, array, math
+          from pathlib import Path
+          for p in sorted(Path('output/test').glob('*.wav')):
+              with wave.open(str(p), 'rb') as w:
+                  assert w.getsampwidth() == 2, 'Expected 16-bit PCM'
+                  duration = w.getnframes()/w.getframerate()
+                  samples = array.array('h', w.readframes(w.getnframes()))
+              assert 0.3 < duration < 60, (p, duration)
+              assert samples and max(abs(x) for x in samples) > 100, 'Silent or empty output'
+              rms = math.sqrt(sum(x*x for x in samples)/len(samples))
+              assert rms > 10, 'Nearly silent output'
+              print(f'{p}: {duration:.2f} seconds, RMS {rms:.1f}')
+          assert len(list(Path('output/test').glob('*.wav'))) == 2
+          PYTEST
+          printf '%s\n' 'PASS: two non-silent WAV files generated on Linux CPU. Android import, pronunciation quality and phone compatibility remain untested.' > output/test/RESULT.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Darija-M1-v2-SherpaTTS
+          name: Darija-M1-v2-tested-Linux
           path: output/
           if-no-files-found: error
           retention-days: 7
