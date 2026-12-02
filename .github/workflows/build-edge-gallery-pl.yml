@@ -1,0 +1,82 @@
+name: Build Edge Gallery PL
+"on":
+  push:
+    paths:
+      - '.github/workflows/build-edge-gallery-pl.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Fetch Google Gallery 1.0.23
+        uses: actions/checkout@v4
+        with:
+          repository: google-ai-edge/gallery
+          ref: '1.0.23'
+          path: gallery
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Apply Polish language patch (11 edits)
+        shell: bash
+        run: |
+          mkdir -p output
+          git -C gallery rev-parse HEAD > output/commit.txt
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import json
+          root = Path("gallery")
+          edits = json.loads('[{"file": "Android/src/app/src/main/proto/ar_translator.proto", "edits": [{"old": "  LANGUAGE_RUSSIAN = 14;\\n}", "new": "  LANGUAGE_RUSSIAN = 14;\\n  LANGUAGE_POLISH = 15;\\n}"}]}, {"file": "Android/src/app/src/main/java/com/google/ai/edge/gallery/customtasks/xrlanguageteacher/models/LanguageUtils.kt", "edits": [{"old": "    Language.LANGUAGE_RUSSIAN to\\n      LanguageMetadata(\\"ru\\", \\"ru-RU\\", R.string.xrteacher_language_russian),\\n  )", "new": "    Language.LANGUAGE_RUSSIAN to\\n      LanguageMetadata(\\"ru\\", \\"ru-RU\\", R.string.xrteacher_language_russian),\\n    Language.LANGUAGE_POLISH to\\n      LanguageMetadata(\\"pl\\", \\"pl-PL\\", R.string.xrteacher_language_polish),\\n  )"}]}, {"file": "Android/src/app/src/main/res/values/strings.xml", "edits": [{"old": "  <string name=\\"xrteacher_language_russian\\" translatable=\\"true\\" description=\\"Display name for the Russian language. [CHAR_LIMIT=35]\\">Russian</string>", "new": "  <string name=\\"xrteacher_language_russian\\" translatable=\\"true\\" description=\\"Display name for the Russian language. [CHAR_LIMIT=35]\\">Russian</string>\\n  <string name=\\"xrteacher_language_polish\\">Polish</string>"}]}, {"file": "Android/src/app/src/main/java/com/google/ai/edge/gallery/customtasks/xrlanguageteacher/models/XrLanguageTeacherPersona.kt", "edits": [{"old": "      \\"russian\\" -> \\"Это кружка, $word! Чтобы сказать, что ты её хочешь, скажи: $sentence\\"\\n      else -> \\"That is a mug, $word! To say you want it, say, $sentence\\"", "new": "      \\"russian\\" -> \\"Это кружка, $word! Чтобы сказать, что ты её хочешь, скажи: $sentence\\"\\n      \\"polish\\" -> \\"To jest kubek, $word! Jeśli chcesz go dostać, powiedz: $sentence\\"\\n      else -> \\"That is a mug, $word! To say you want it, say, $sentence\\""}, {"old": "      \\"russian\\" -> \\"кружка\\"\\n      \\"spanish\\" -> \\"la taza\\"", "new": "      \\"russian\\" -> \\"кружка\\"\\n      \\"polish\\" -> \\"kubek\\"\\n      \\"spanish\\" -> \\"la taza\\""}, {"old": "      \\"russian\\" -> \\"Я хочу эту кружку, пожалуйста.\\"\\n      \\"spanish\\" -> \\"Quiero esta taza, por favor.\\"", "new": "      \\"russian\\" -> \\"Я хочу эту кружку, пожалуйста.\\"\\n      \\"polish\\" -> \\"Poproszę ten kubek.\\"\\n      \\"spanish\\" -> \\"Quiero esta taza, por favor.\\""}, {"old": "    setOf(\\"japanese\\", \\"hindi\\", \\"korean\\", \\"chinese\\", \\"mandarin\\", \\"thai\\", \\"vietnamese\\", \\"russian\\")", "new": "    setOf(\\"japanese\\", \\"hindi\\", \\"korean\\", \\"chinese\\", \\"mandarin\\", \\"thai\\", \\"vietnamese\\", \\"russian\\", \\"polish\\")"}, {"old": "        \\"hindi\\" -> \\"for \\\\\\"चाबी\\\\\\": \\\\\\"यह चाबी है।\\\\\\", not \\\\\\"यह क्या है?\\\\\\"\\"\\n        else -> return \\"\\"", "new": "        \\"hindi\\" -> \\"for \\\\\\"चाबी\\\\\\": \\\\\\"यह चाबी है।\\\\\\", not \\\\\\"यह क्या है?\\\\\\"\\"\\n        \\"polish\\" -> \\"for \\\\\\"klucz\\\\\\": \\\\\\"To jest klucz.\\\\\\", not \\\\\\"Co to jest?\\\\\\"\\"\\n        else -> return \\"\\""}]}, {"file": "Android/src/app/build.gradle.kts", "edits": [{"old": "applicationId = \\"com.google.aiedge.gallery\\"", "new": "applicationId = \\"com.google.aiedge.gallery.pl\\""}]}, {"file": "Android/src/app/src/main/AndroidManifest.xml", "edits": [{"old": "android:label=\\"Edge Gallery\\"", "new": "android:label=\\"Edge Gallery PL\\""}, {"old": "android:taskAffinity=\\"com.google.ai.edge.gallery.glasses\\"", "new": "android:taskAffinity=\\"${applicationId}.glasses\\""}]}]')
+          pending = {}
+          for entry in edits:
+              path = root / entry["file"]
+              source = path.read_text(encoding="utf-8")
+              for edit in entry["edits"]:
+                  old, new = edit["old"], edit["new"]
+                  if source.count(new) == 1:
+                      continue
+                  if source.count(old) != 1 or source.count(new) != 0:
+                      raise SystemExit(f"Patch anchor mismatch: {path} — {old[:100]!r}")
+                  source = source.replace(old, new, 1)
+              pending[path] = source
+          for path, source in pending.items():
+              path.write_text(source, encoding="utf-8")
+              print(f"Patched {path}", flush=True)
+          PYCODE
+          git -C gallery diff --check
+          git -C gallery diff --binary > output/gallery-pl.diff
+      - name: Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android SDK 37.0 (as used by upstream)
+        shell: bash
+        run: |
+          echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" 2>&1 | tee output/sdk.log
+      - name: Build signed APK (single attempt)
+        shell: bash
+        working-directory: gallery/Android/src
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --console=plain --no-daemon 2>&1 | tee ../../../output/build.log
+      - name: Verify APK and calculate SHA-256
+        shell: bash
+        run: |
+          apk=gallery/Android/src/app/build/outputs/apk/release/app-release.apk
+          test -f "$apk"
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          test -n "$signer"
+          "$signer" verify --verbose --print-certs "$apk" | tee output/signature.txt
+          cp "$apk" output/EdgeGalleryPL-1.0.23.apk
+          (cd output && sha256sum EdgeGalleryPL-1.0.23.apk > SHA256.txt)
+      - name: Downloadable APK or diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: EdgeGalleryPL-1.0.23
+          path: output/
+          if-no-files-found: warn
+          retention-days: 3
