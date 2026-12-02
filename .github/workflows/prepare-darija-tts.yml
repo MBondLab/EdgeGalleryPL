@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
       - name: Download original Darija M1 v2 and convert for SherpaTTS
@@ -32,9 +32,26 @@ jobs:
           cfg = json.loads((p/'model.onnx.json').read_text(encoding='utf-8'))
           assert cfg['language']['code'] == 'ary_MA'
           assert cfg['espeak']['voice'] == 'ar'
+          # Sherpa's Piper frontend consumes one Unicode code point at a time.
+          # Keep original IDs; do not split or renumber the extra vowel clusters.
+          assert cfg['phoneme_type'] == 'espeak'
+          vocab = cfg['phoneme_id_map']
+          excluded = {t: ids for t, ids in vocab.items() if len(t) != 1}
+          assert set(excluded) == {'aɪ', 'aʊ', 'ɔɪ', 'eɪ', 'oʊ'}, excluded
+          assert all(c in vocab and len(vocab[c]) == 1 for t in excluded for c in t)
+          compatible = {t: ids for t, ids in vocab.items() if len(t) == 1}
+          assert all(len(ids) == 1 and 0 <= ids[0] < cfg['num_symbols'] for ids in compatible.values())
+          assert all(t == ' ' or not t.isspace() for t in compatible)
+          assert all(t in compatible for t in ('_', '^', '$', ' '))
+          assert len({ids[0] for ids in compatible.values()}) == len(compatible)
           with (p/'tokens.txt').open('w', encoding='utf-8', newline='\n') as f:
-              for token, ids in cfg['phoneme_id_map'].items():
+              for token, ids in compatible.items():
                   f.write(f'{token} {ids[0]}\n')
+          (p/'TOKEN_COMPATIBILITY.txt').write_text(
+              f'Kept {len(compatible)} single-codepoint tokens, original IDs preserved.\n'
+              f'Excluded clusters: {excluded}\n'
+              'Sherpa uses individual codepoints instead of these clusters; pronunciation may differ from native Piper.\n', encoding='utf-8')
+          print((p/'TOKEN_COMPATIBILITY.txt').read_text(encoding='utf-8'))
           model = onnx.load(p/'model.onnx')
           meta = {x.key: x.value for x in model.metadata_props}
           meta.update(model_type='vits', comment='piper', language=cfg['language']['name_english'], voice=cfg['espeak']['voice'], has_espeak='1', n_speakers=str(cfg['num_speakers']), sample_rate=str(cfg['audio']['sample_rate']))
@@ -42,7 +59,7 @@ jobs:
           onnx.checker.check_model(model)
           onnx.save(model, p/'model.onnx')
           (p/'lang').write_text('ara\nDarija M1 v2\n', encoding='utf-8')
-          (p/'README.txt').write_text('Darija M1 v2, Moroccan Arabic. Source: https://huggingface.co/maromoya/piper-darija (revision 9fa37c6). CC BY 4.0; attribution: DODa / AtlasIA, Jip7e, maromoya. https://creativecommons.org/licenses/by/4.0/\nConverted ONNX metadata and vocabulary for SherpaTTS. Import model.onnx and tokens.txt in Manage Languages > Install from SD Card. Language code: ara (Android compatibility alias; not a standard Darija tag), voice name: Darija M1 v2. Original config is included. See test/RESULT.txt for Linux synthesis test. Android compatibility remains untested. Text should be in Arabic script. See the upstream model card for normalization.\n', encoding='utf-8')
+          (p/'README.txt').write_text('Darija M1 v2, Moroccan Arabic. Source: https://huggingface.co/maromoya/piper-darija (revision 9fa37c6). CC BY 4.0; attribution: DODa / AtlasIA, Jip7e, maromoya. https://creativecommons.org/licenses/by/4.0/\nConverted ONNX metadata and vocabulary for SherpaTTS. Import model.onnx and tokens.txt in Manage Languages > Install from SD Card. Language code: ara (Android compatibility alias; not a standard Darija tag), voice name: Darija M1 v2. Original config is included. See test/RESULT.txt for Linux synthesis test. Android compatibility remains untested. Five multi-codepoint vowel clusters omitted for Sherpa; pronunciation may differ from original Piper. Text should be in Arabic script. See the upstream model card for normalization.\n', encoding='utf-8')
           PY
           (cd output && sha256sum model.onnx tokens.txt model.onnx.json > SHA256SUMS.txt)
       - name: Real synthesis smoke test (Linux CPU, Sherpa 1.x)
@@ -71,10 +88,10 @@ jobs:
               print(f'{p}: {duration:.2f} seconds, RMS {rms:.1f}')
           assert len(list(Path('output/test').glob('*.wav'))) == 2
           PYTEST
-          printf '%s\n' 'PASS: two non-silent WAV files generated on Linux CPU. Android import, pronunciation quality and phone compatibility remain untested.' > output/test/RESULT.txt
+          printf '%s\n' 'PASS: two non-silent WAV files generated on Linux CPU. Android import, pronunciation quality and phone compatibility remain untested. See TOKEN_COMPATIBILITY.txt.' > output/test/RESULT.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Darija-M1-v2-tested-Linux
+          name: Darija-M1-v3-tested-Linux
           path: output/
           if-no-files-found: error
           retention-days: 7
